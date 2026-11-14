@@ -1,0 +1,7 @@
+# The basic tools of MISTER PLIS: a tool source every lab gets (bundled-tools.toml in MISTER PLIS).
+[source]
+name = "basic"
+title = "Basic tools"
+requires_toolkit = ">=1.0,<2"      # mister_plis.toolkit.TOOLKIT_API: these tools use nothing newer than 1.0
+requirements = "requirements.txt"
+locale = { pl = "locale/pl.py" }

@@ -1,0 +1,3 @@
+# Packages these tools need beyond MISTER PLIS's own. The server installs them when this source is added or updated —
+# only if that changes none of MISTER PLIS's own packages (it checks with a dry run first).
+scipy>=1.13
