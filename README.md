@@ -1,6 +1,6 @@
 # MISTER PLIS — basic tools
 
-The tools every lab gets with [MISTER PLIS](https://github.com/michalby/MISTER_PLIS): a *tool source* the
+The tools every lab gets with [MISTER PLIS](https://github.com/michalby/mister-plis): a *tool source* the
 server loads by itself (its `bundled-tools.toml`). A lab's own tools live in a repository of its own.
 
 | Tool | What it does |
@@ -27,7 +27,7 @@ tool's `id` never changes: links to old results and the data it saves use it.
 With MISTER PLIS installed (or its checkout on `PYTHONPATH`) and this source's requirements:
 
 ```bash
-python -m venv .venv && .venv/bin/pip install "mister-plis @ git+https://github.com/michalby/MISTER_PLIS@stable" -r requirements.txt pytest httpx
+python -m venv .venv && .venv/bin/pip install "mister-plis @ git+https://github.com/michalby/mister-plis@stable" -r requirements.txt pytest httpx
 .venv/bin/python -m pytest tests
 ```
 

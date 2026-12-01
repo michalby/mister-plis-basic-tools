@@ -17,5 +17,5 @@ Tests: `.venv/bin/python -m pytest tests`.
 
 ## How this repository works
 
-- **The maintainer changes a basic tool in `basic/` of the private `michalby/MISTER_PLIS-tools` first,** then puts the
+- **The maintainer changes a basic tool in `basic/` of the private `michalby/tools-png` first,** then puts the
   same change here. Keep the two the same.
