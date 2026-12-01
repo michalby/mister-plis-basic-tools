@@ -7,7 +7,8 @@ server loads by itself (its `bundled-tools.toml`). A lab's own tools live in a r
 |---|---|
 | **Solution & dilution** (`molarity`) | how much to weigh or measure for a solution — molar, % w/v, % v/v, % w/w, v:v parts, mg/mL — or how to dilute a stock (C₁·V₁ = C₂·V₂); the lab's own compounds are kept for everyone; prints labels. The inventory's "Make a solution" button opens it. |
 | **Plate assay** (`plate-assay`) | a 96-well plate read with a standard curve: mark blank, standard and sample wells, fit the curve (linear, through zero, quadratic, 4PL), get concentrations with replicates and dilutions. Reads Multiskan and other plate-reader exports (xlsx, csv, txt). |
-| **Colorimetric assay** (`colorimetric-assay`) | any colorimetric assay read in cuvettes with a standard curve: spectrophotometer tables (Shimadzu) or full spectra, a reference wavelength, residuals, dilutions, per gram of tissue, a saved line instead of standards. |
+| **Colorimetric assay** (`colorimetric-assay`) | any colorimetric assay read in cuvettes with a standard curve: pick a method (Bradford, Bio-Rad DC, Lowry, BCA, Folin–Ciocalteu phenolics, one the lab saved, or your own) and it sets the wavelength, unit, curve and standard series; spectrophotometer tables (Shimadzu) or full spectra, a reference wavelength, residuals, dilutions, per gram of tissue, a saved line instead of standards. |
+| **Assay reagents** (`assay-reagents`) | how much of each reagent and standard to prepare for a colorimetric assay in cuvettes: volumes for the number of samples, recipes (volume parts or a solid to weigh), the standard series straight from the stock or as a serial dilution, names to type into the spectrophotometer. A method set up here can be saved for the whole lab; it then appears in Colorimetric assay too. |
 
 ## Files
 

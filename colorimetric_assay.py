@@ -1,4 +1,7 @@
-"""Concentrations from any colorimetric assay read in cuvettes with a standard curve: residuals, samples, dilutions."""
+"""Concentrations from any colorimetric assay read in cuvettes with a standard curve: residuals, samples, dilutions.
+
+A method (Bradford, BCA, Lowry…, or one the lab saved in "Assay reagents") sets the wavelength, unit, curve and
+standard series; "Other / new method" leaves them to the fields of this form."""
 
 from __future__ import annotations
 
@@ -12,11 +15,29 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from mister_plis.toolkit import Tool, ToolError, fmt, md_escape, inputs as I, outputs as O, write_workbook
-from ._standards import AMOUNT_UNITS, CONC_UNITS, MODELS, UNIT_OPTIONS, num, parse_series
+from ._assays import (AMOUNT_UNITS, CONC_UNITS, CUSTOM, MODELS, UNIT_OPTIONS, all_methods, method_options, num, on_change, parse_series,
+                      series_text)
 from ._curves import fit, linear
 from ._spectra import color_for, is_background, read_xy, split_name
 
 ROLES = [("sample", "sample"), ("standard", "standard"), ("blank", "blank"), ("ignore", "ignore")]
+
+
+def _method_inputs(key: str, m: dict) -> list:
+    """A built-in or saved method's own settings, prefilled from it (shown when it is picked)."""
+    show = {"method": key}
+    std = m.get("standard") or "standard"
+    return [
+        I.Section("Method settings", show_if=show, description=f"Range: {m['range']}." if m.get("range") else ""),
+        I.Number(f"{key}__wl", "Wavelength", default=m.get("wavelength"), required=False, min=190, max=1100, unit="nm", show_if=show,
+                 help="Files with a single wavelength are used whatever it is." + ("" if m.get("wavelength") else " Empty = the only wavelength in the file.")),
+        I.Select(f"{key}__unit", "Standard unit", options=UNIT_OPTIONS, default=m.get("unit") or "µg/mL", show_if=show,
+                 help="“… in cuvette”: the standards are amounts per cuvette (results come out per µL of sample)."),
+        I.Select(f"{key}__model", "Standard curve", options=MODELS, default=m.get("model") or "linear", show_if=show),
+        I.Text(f"{key}__series", f"{std[:1].upper() + std[1:]} series", default=series_text(m.get("series")), show_if=show,
+               placeholder="e.g. 0, 125, 250, 500",
+               help="Fills standard rows left without a concentration, in table order — rows with the same name are replicates of one standard."),
+    ]
 
 
 def build_inputs() -> list:
@@ -36,17 +57,24 @@ def build_inputs() -> list:
                           I.col("tissue", "Tissue mg", "number", width=80, help="Optional: mg of tissue extracted (see “Per gram of tissue”)."),
                           I.col("A", "Absorbance", "readonly", width=110),
                       ]),
+        I.Select("method", "Method", options=method_options, default=CUSTOM,
+                 help="Sets the wavelength, unit, curve and standard series; ★ = saved in the lab (Assay reagents → Save as a lab method). "
+                      "“Other / new method”: set them below."),
     ]
+    for key, m in all_methods().items():
+        if key != CUSTOM:
+            inputs += _method_inputs(key, m)
+    custom = {"method": CUSTOM}
     inputs += [
-        I.Section("Standards"),
-        I.Number("wl", "Wavelength", default=None, required=False, min=190, max=1100, unit="nm",
+        I.Section("Standards", show_if=custom),
+        I.Number("wl", "Wavelength", default=None, required=False, min=190, max=1100, unit="nm", show_if=custom,
                  help="Files with a single wavelength are used whatever it is. Empty = the only wavelength in the file."),
-        I.Select("unit", "Standard unit", options=UNIT_OPTIONS, default="µg/mL",
+        I.Select("unit", "Standard unit", options=UNIT_OPTIONS, default="µg/mL", show_if=custom,
                  help="“… in cuvette”: the standards are amounts per cuvette (results come out per µL of sample)."),
-        I.Select("model", "Standard curve", options=MODELS, default="linear"),
-        I.Text("series", "Standard series", default="", placeholder="e.g. 0, 125, 250, 500",
+        I.Select("model", "Standard curve", options=MODELS, default="linear", show_if=custom),
+        I.Text("series", "Standard series", default="", placeholder="e.g. 0, 125, 250, 500", show_if=custom,
                help="Fills standard rows left without a concentration, in table order — rows with the same name are replicates of one standard."),
-        I.Number("sample_ul", "Volume of each standard in the cuvette", default=20, min=0.01, unit="µL",
+        I.Number("sample_ul", "Volume of each standard in the cuvette", default=20, min=0.01, unit="µL", show_if=custom,
                  help="Samples pipetted in another volume: fill in the µL column for them."),
         I.Section("Calculation"),
         I.Select("curve_from", "Standard curve from", options=[("file", "standards in these files"), ("manual", "a saved line: slope and intercept")]),
@@ -72,15 +100,17 @@ tool = Tool(
     name="Colorimetric assay (standard curve)",
     category="Assays",
     icon="chart",
-    description="Concentrations from any colorimetric assay read in cuvettes with a standard curve (e.g. Bradford, Lowry, BCA, "
-                "Folin–Ciocalteu). Reads spectrophotometer tables (Shimadzu) or full spectra; fits the curve, shows residuals, "
-                "back-calculates the original sample.",
-    tags=("standard curve", "cuvette", "colorimetric", "absorbance", "spectrophotometer", "shimadzu", "bradford", "lowry", "bca", "folin"),
+    description="Concentrations from any colorimetric assay read in cuvettes with a standard curve — Bradford, Bio-Rad DC, Lowry, BCA, "
+                "Folin–Ciocalteu phenolics, a method saved in the lab, or your own. Reads spectrophotometer tables (Shimadzu) or full "
+                "spectra; fits the curve, shows residuals, back-calculates the original sample.",
+    tags=("standard curve", "cuvette", "colorimetric", "absorbance", "spectrophotometer", "shimadzu", "bradford", "lowry", "bca", "folin",
+          "dc", "phenolics", "gallic acid", "protein"),
     submit_label="Calculate",
     wide=True,
     order=30,
     inputs=build_inputs(),
 )
+on_change(lambda: tool.inputs.__setitem__(slice(None), build_inputs()))  # a method saved or removed in Assay reagents
 
 
 # ---------------------------------------------------------------- reading
@@ -207,9 +237,16 @@ def suggest(files, params):
 # ---------------------------------------------------------------- calculation
 @tool.runner
 def run(p, ctx):
-    wl, unit, model = p.wl, p.unit, p.model
-    series = parse_series(p.series)
-    v_nom = float(p.sample_ul or 20)
+    methods = all_methods()
+    if p.method not in methods:
+        raise ToolError("That method is no longer in the list — reload the page.")
+    key, m = p.method, methods[p.method]
+    if key == CUSTOM:  # the form's own fields (and every result from before there were methods)
+        wl, unit, model, series_txt, v_nom = p.wl, p.unit, p.model, p.series, float(p.sample_ul or 20)
+    else:
+        wl, unit, model, series_txt = p[f"{key}__wl"], p[f"{key}__unit"], p[f"{key}__model"], p[f"{key}__series"]
+        v_nom = float(m.get("sample_ul") or 20)
+    series = parse_series(series_txt)
     amount_mode = unit in AMOUNT_UNITS
     base_unit, base_factor = (AMOUNT_UNITS if amount_mode else CONC_UNITS)[unit]
     # results come out in the standard unit, or per µL of sample (µg/µL, nmol/µL = mM) for amounts in the cuvette
@@ -334,7 +371,7 @@ def run(p, ctx):
         O.Metric("R²", curve.r2 if p.curve_from == "file" else "—", sig=5, highlight=True, help=dict(MODELS).get(curve.model, "saved line")),
         O.Metric("Curve", curve.equation, help=f"C = {x_word} [{unit}]" + ("" if amount_mode else f" at {fmt(v_nom)} µL")),
         O.Metric("Blank", blank, help=f"mean of {len(blanks)}" if blanks and p.subtract_blank else "not subtracted"),
-        O.Metric("Wavelength", f"{wl_txt} nm", help=f"− {fmt(p.ref_wl)} nm" if p.ref_wl else ""),
+        O.Metric("Wavelength", f"{wl_txt} nm", help=f"− {fmt(p.ref_wl)} nm" if p.ref_wl else ("" if key == CUSTOM else m["name"].split(" — ")[0])),
     ]
     if p.curve_from == "file" and curve.model in ("linear", "linear0", "quadratic"):
         lod, loq = curve.lod_loq()
@@ -410,7 +447,7 @@ def run(p, ctx):
 
     params = pd.DataFrame([{"parameter": k, "value": float(f"{v:.6g}")} for k, v in curve.params.items()]
                           + ([{"parameter": "R²", "value": round(curve.r2, 6)}, {"parameter": "residual SD", "value": float(f"{curve.sy:.6g}")}] if fitted else []))
-    notes = [("Wavelength (nm)", wl_txt + (f" − {p.ref_wl:g}" if p.ref_wl else "")), ("Curve", curve.equation),
+    notes = ([] if key == CUSTOM else [("Method", m["name"])]) + [("Wavelength (nm)", wl_txt + (f" − {p.ref_wl:g}" if p.ref_wl else "")), ("Curve", curve.equation),
              ("Blank", f"mean of {len(blanks)} = {blank:.4f}" if blank else "not subtracted"), ("Standard unit", unit),
              ("Sample volume of the standards (µL)", v_nom),
              ("Concentration", ("amount from curve / µL pipetted" if amount_mode else "curve(A − blank) × standard µL / sample µL") + " × dilution")]

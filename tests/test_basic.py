@@ -14,7 +14,7 @@ from mister_plis.jobs import JobManager, UploadStore
 from mister_plis.registry import registry
 from conftest import FOLDER, HERE
 
-IDS = {"molarity", "plate-assay", "colorimetric-assay"}
+IDS = {"molarity", "plate-assay", "colorimetric-assay", "assay-reagents"}
 
 
 @pytest.fixture(scope="module")
@@ -58,7 +58,7 @@ def metric(job, label):
     return next(o for o in job.outputs if o["kind"] == "metric" and o["label"].startswith(label))
 
 
-def test_the_source_loads_three_tools():
+def test_the_source_loads_its_four_tools():
     registry.load([FOLDER])
     assert set(registry.tools) == IDS and not registry.broken
     assert [c for c, _ in registry.by_category()] == ["Calculators", "Assays"]
@@ -220,6 +220,97 @@ def test_colorimetric_assay_several_wavelengths_and_spectra(env, tmp_path):
 
 
 # ---------------------------------------------------------------- inside MISTER PLIS, in English and Polish
+# ---------------------------------------------------------------- methods and reagents
+def test_assay_reagents(env):
+    upload, suggest, run = env
+    job = ok(run("assay-reagents", {"method": "bradford", "n_samples": 10, "sample_reps": 2, "std_reps": 2, "n_blanks": 1, "extra": 10}))
+    assert metric(job, "Cuvettes")["raw"] == 33  # 10 × 2 + 6 standards × 2 + 1 blank
+    (dye,) = table(job, "Reagents to prepare")
+    assert dye["prepare (+10 %)"] == "37 mL"  # 33 mL + 10 % = 36.3 → rounded up
+    assert dye["how"] == "7.4 mL Bio-Rad dye reagent concentrate + 29.6 mL water"
+    stds = {r["BSA [µg/mL]"]: r for r in table(job, "Standard series")}
+    assert stds[1000]["stock [µL]"] == 50 and stds[1000]["diluent [µL]"] == 50 and stds[0]["stock [µL]"] == 0
+    # serial dilution: each tube keeps 100 µL after passing a portion down
+    job = ok(run("assay-reagents", {"method": "bradford", "std_prep": "serial", "bradford__series": "0, 250, 500, 1000", "std_ul": 100}))
+    tubes = table(job, "Serial dilution")
+    assert [t["BSA [µg/mL]"] for t in tubes] == [1000, 500, 250, 0]
+    # tube 3 (250): 50 µL from tube 2 + 50 diluent; tube 2 (500): 150 total, 75 from tube 1; tube 1: 175 total, 87.5 stock (2000)
+    assert (tubes[2]["add [µL]"], tubes[2]["diluent [µL]"]) == (50, 50)
+    assert (tubes[1]["add [µL]"], tubes[1]["diluent [µL]"], tubes[1]["mix, then pass on [µL]"]) == (75, 75, 50)
+    assert (tubes[0]["add [µL]"], tubes[0]["of"], tubes[0]["mix, then pass on [µL]"]) == (87.5, "stock", 75)
+    assert tubes[3]["diluent [µL]"] == 100 and tubes[3]["add [µL]"] is None
+    # changed volumes per cuvette; DC has two reagents, A′ split into A + S
+    job = ok(run("assay-reagents", {"method": "dc", "dc__sample": 25, "dc__r0": 100, "dc__r1": 800, "n_samples": 4, "sample_reps": 1,
+                                    "with_curve": False, "n_blanks": 0, "extra": 0}))
+    a, b = table(job, "Reagents to prepare")
+    assert a["× 4 cuvettes"] == "400 µL" and b["× 4 cuvettes"] == "3.2 mL"
+    comps = {r["Component"]: r["Amount"] for r in table(job, "Components")}
+    assert set(comps) == {"reagent A", "reagent S", "Reagent B"}
+    # Folin phenolics: sodium carbonate as a solid to weigh
+    job = ok(run("assay-reagents", {"method": "folin_phenolics", "n_samples": 20, "sample_reps": 1, "with_curve": False, "n_blanks": 0, "extra": 0}))
+    na = {r["Reagent"]: r for r in table(job, "Reagents to prepare")}["Sodium carbonate 20 %"]
+    assert na["how"] == "1.2 g Na2CO3 in water, made up to 6 mL"
+    # a method typed in on the page
+    job = ok(run("assay-reagents", {"method": "custom", "custom__sample": 50, "custom__reagents": "Anthrone, 1000, 2 g/L anthrone\nWater, 450",
+                                    "custom__series": "0, 50, 100", "custom__stock": 1000, "n_samples": 3, "sample_reps": 1, "std_reps": 1, "n_blanks": 0, "extra": 0}))
+    assert metric(job, "Cuvettes")["raw"] == 6
+    assert table(job, "Reagents to prepare")[0]["how"] == "12 mg anthrone in water, made up to 6 mL"
+
+
+def test_lab_methods_saved_from_the_page(env):
+    upload, suggest, run = env
+    reagents, cuvette = registry.get("assay-reagents"), registry.get("colorimetric-assay")
+    save = reagents.input_map()["save"].action
+    msg = save({"method": "bradford", "new_name": "Bradford 10 µL", "bradford__sample": "10", "bradford__r0": "500",
+                "bradford__series": "0, 100, 200", "bradford__stock": "2000"})
+    assert "Saved" in msg
+    key = next(k for k in reagents.input_map()["method"].current() if k[0].startswith("lab_"))[0]
+    assert f"{key}__r0" in reagents.input_map() and f"{key}__wl" in cuvette.input_map()
+    job = ok(run("assay-reagents", {"method": key, "n_samples": 2, "sample_reps": 1, "std_reps": 1, "n_blanks": 0, "extra": 0}))
+    assert table(job, "Reagents to prepare")[0]["× 5 cuvettes"] == "2.5 mL"
+    with pytest.raises(Exception, match="built-in"):
+        save({"method": "bradford", "new_name": registry.get("assay-reagents").input_map()["method"].current()[0][1]})
+    reagents.input_map()["remove"].action({"remove_which": key})
+    assert f"{key}__r0" not in reagents.input_map() and f"{key}__wl" not in cuvette.input_map()
+
+
+def test_colorimetric_assay_with_a_method(env, tmp_path):
+    """A built-in method sets the wavelength, unit and standard series; standards named by index take it."""
+    upload, suggest, run = env
+    f = lambda c: 0.04 + 0.0009 * c  # noqa: E731  (A − blank in the cuvette, BSA µg/mL)
+    rows = [("blank", 0.05)] + [(f"std{i + 1}", 0.05 + f(c)) for i, c in enumerate((0, 125, 250, 500, 750, 1000))]
+    rows += [("WT_1", 0.05 + f(400)), ("WT_2", 0.05 + f(400))]
+    (fid,) = upload(shimadzu_csv(tmp_path / "bradford.CSV", rows))
+    table_rows = suggest("colorimetric-assay", "samples", [fid])
+    job = ok(run("colorimetric-assay", {"files": [fid], "samples": table_rows, "method": "bradford", "bradford__model": "linear"}))
+    res = {r["Sample"]: r for r in table(job, "Concentration in the original")}
+    assert float(res["WT"]["Concentration [µg/mL]"]) == pytest.approx(400, rel=0.01)
+    assert "Bradford" in metric(job, "Wavelength")["help"]
+    bad = run("colorimetric-assay", {"files": [fid], "samples": table_rows, "method": "bradford", "bradford__series": "0, 125"})
+    assert bad.status == "failed" and "series" in bad.error and not bad.traceback
+    gone = run("colorimetric-assay", {"files": [fid], "samples": table_rows, "method": "lab_removed_meanwhile"})
+    assert gone.status == "failed" and "lab_removed_meanwhile" in gone.error
+
+
+def test_assay_reagents_on_paper(client):
+    """The report people print and take to the bench: volumes, the standard series, names for the spectrophotometer."""
+    import pypdfium2 as pdfium
+
+    job = client.post("/api/tools/assay-reagents/run", json={"params": {"method": "bradford", "n_samples": 3}}).json()
+    assert job["status"] == "done" and job["report"]
+    doc = pdfium.PdfDocument(client.get(job["report"]).content)
+    t = "".join(doc[i].get_textpage().get_text_range() for i in range(len(doc)))
+    for s in ("Assay reagents", "Cuvettes", "Reagents to prepare", "Standard series", "S3_2", "595 nm",
+              "Dilute the BSA stock with", "Range: 125", "quadratic fit"):
+        assert s in t, s
+    # serial dilution: the standards are still in the names for the spectrophotometer; no stock → still says the diluent
+    job = client.post("/api/tools/assay-reagents/run", json={"params": {"method": "bradford", "n_samples": 1, "std_prep": "serial"}}).json()
+    names = next(o["text"] for o in job["outputs"] if o["kind"] == "text").split()
+    assert names[:4] == ["blank", "0", "0", "125"] and "1000" in names
+    job = client.post("/api/tools/assay-reagents/run", json={"params": {"method": "dc", "n_samples": 1, "dc__stock": None}}).json()
+    assert any("Make the BSA standards in" in o.get("html", "") for o in job["outputs"])
+
+
 def test_every_page_opens_in_both_languages(client, polish):
     for tid, polish_name in (("molarity", "Roztwory i rozcieńczenia"), ("plate-assay", "Oznaczenie na płytce"),
                              ("colorimetric-assay", "Oznaczenie kolorymetryczne")):
