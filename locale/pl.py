@@ -87,7 +87,6 @@ PL: dict[str, str] = {
     "Dilute a stock solution (C₁·V₁ = C₂·V₂)": "Rozcieńczenie roztworu podstawowego (C₁·V₁ = C₂·V₂)",
     "Compound": "Związek",
     "★ = added by someone in the lab. Pick “Other” to add a new one.": "★ — związek dodany przez użytkownika. Aby dodać nowy związek, wybierz opcję „Inny”.",
-    "e.g. Spermidine": "np. spermidyna",
     "Molar mass": "Masa molowa",
     "Needed for molar concentrations; optional otherwise.": "Potrzebna przy stężeniach molowych; w pozostałych przypadkach opcjonalna.",
     "Save to the compound list": "Zapisz na liście związków",

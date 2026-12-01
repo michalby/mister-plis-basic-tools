@@ -136,7 +136,7 @@ tool = Tool(
         I.Select("mode", "How", options=MODES),
         I.Select("compound", "Compound", options=compound_options, default="nacl", sort=True,
                  help="★ = added by someone in the lab. Pick “Other” to add a new one."),
-        I.Text("new_name", "Name", placeholder="e.g. Spermidine", show_if={"compound": "custom"}),
+        I.Text("new_name", "Name", show_if={"compound": "custom"}),
         I.Number("mw", "Molar mass", min=0, unit="g/mol", required=False, show_if={"compound": "custom"},
                  help="Needed for molar concentrations; optional otherwise."),
         I.Button("save", "Save to the compound list", action=save_compound, reload=True, show_if={"compound": "custom"},
