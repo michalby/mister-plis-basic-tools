@@ -5,7 +5,6 @@ standard series; "Other / new method" leaves them to the fields of this form."""
 
 from __future__ import annotations
 
-import csv
 import re
 from pathlib import Path
 
@@ -18,7 +17,7 @@ from mister_plis.toolkit import Tool, ToolError, fmt, md_escape, inputs as I, ou
 from ._assays import (AMOUNT_UNITS, CONC_UNITS, CUSTOM, MODELS, UNIT_OPTIONS, all_methods, method_options, num, on_change, parse_series,
                       series_text)
 from ._curves import fit, linear
-from ._spectra import color_for, is_background, read_xy, split_name
+from ._spectra import color_for, is_background, read_shimadzu, read_xy, split_name
 
 ROLES = [("sample", "sample"), ("standard", "standard"), ("blank", "blank"), ("ignore", "ignore")]
 
@@ -114,43 +113,13 @@ on_change(lambda: tool.inputs.__setitem__(slice(None), build_inputs()))  # a met
 
 
 # ---------------------------------------------------------------- reading
-def _shimadzu_table(path: Path):
-    """Shimadzu photometric CSV: a 'WL/nm' row with wavelengths, a header row with 'Sample Name', one row per cuvette."""
-    with path.open(newline="", encoding="utf-8-sig", errors="replace") as fh:
-        rows = list(csv.reader(fh))
-    for h, row in enumerate(rows):
-        lower = [c.strip().lower() for c in row]
-        if "sample name" not in lower or h == 0 or not rows[h - 1] or "wl" not in rows[h - 1][0].lower():
-            continue
-        name_col = lower.index("sample name")
-        cols = {}
-        for i, cell in enumerate(rows[h - 1]):
-            try:
-                cols[i] = float(cell)
-            except ValueError:
-                continue
-        if not cols:
-            return None
-        out = []
-        for r in rows[h + 1:]:
-            if len(r) <= name_col or not any(c.strip() for c in r):
-                continue
-            vals = {}
-            for i, wl in cols.items():
-                try:
-                    vals[wl] = float(r[i].replace(",", "."))
-                except (ValueError, IndexError):
-                    vals[wl] = np.nan
-            out.append((r[name_col].strip() or f"row {len(out) + 1}", vals, None))
-        return out
-    return None
-
-
 def read_cuvettes(path: Path):
     """[(name, {wavelength: A} or None, (x, y) spectrum or None)] for one file."""
-    rows = _shimadzu_table(path) if path.suffix.lower() in (".csv", ".txt") else None
+    rows = read_shimadzu(path) if path.suffix.lower() in (".csv", ".txt") else None
     if rows is not None:
-        return rows
+        if not rows:
+            raise ToolError(f"{path.name}: the table has no cuvettes in it.")
+        return [(name, vals, None) for name, vals in rows]
     x, y = read_xy(path)
     return [(path.stem, None, (x, y))]
 
@@ -205,7 +174,7 @@ def guess(name: str) -> dict:
     base = raw
     if m and m.start() > 0:
         dil, base = num(m.group(1)), raw[:m.start()]
-    base, _ = split_name(base, strip_mode=False)
+    base, _ = split_name(base)
     if dil == 1:
         m = DIL_RE.search(base)
         if m and m.start() > 0:
@@ -276,7 +245,7 @@ def run(p, ctx):
         if dil <= 0 or ul <= 0:
             raise ToolError(f"{source}: the dilution and volume must be above 0.")
         if not np.isfinite(a):
-            raise ToolError(f"{source}: no absorbance value.")
+            raise ToolError(f"{source}: no absorbance value" + (f" at {w:g} nm." if w is not None else "."))
         cuv.append({"role": role, "name": (r.get("sample") or "").strip() or ("blank" if role == "blank" else "?"), "source": source,
                     "A_raw": a, "conc": r.get("conc"), "dil": dil, "ul": ul, "tissue": r.get("tissue")})
     if not cuv:
@@ -284,7 +253,8 @@ def run(p, ctx):
 
     outputs = []
     blanks = [c["A_raw"] for c in cuv if c["role"] == "blank"]
-    blank = float(np.mean(blanks)) if blanks and p.subtract_blank else 0.0
+    blank_used = bool(blanks) and p.subtract_blank
+    blank = float(np.mean(blanks)) if blank_used else 0.0
     for c in cuv:
         c["A"] = c["A_raw"] - blank
 
@@ -350,7 +320,7 @@ def run(p, ctx):
                "diluted ×": ", ".join(fmt(d) for d in sorted({c["dil"] for c in used})),
                f"Concentration [{res_unit}]": round(mean, 4) if mean == mean else None,
                "SD": round(sd, 4) if sd == sd else None,
-               "CV %": round(100 * sd / mean, 1) if sd == sd and mean else None}
+               "CV %": round(100 * sd / abs(mean), 1) if sd == sd and mean else None}
         pg = np.array([c["per_g"] for c in used if c["per_g"] is not None], float)
         if len(pg):
             row[f"per g tissue [{per_g_unit}]"] = round(float(pg.mean()), 4)
@@ -370,7 +340,7 @@ def run(p, ctx):
     outputs[:0] = [
         O.Metric("R²", curve.r2 if p.curve_from == "file" else "—", sig=5, highlight=True, help=dict(MODELS).get(curve.model, "saved line")),
         O.Metric("Curve", curve.equation, help=f"C = {x_word} [{unit}]" + ("" if amount_mode else f" at {fmt(v_nom)} µL")),
-        O.Metric("Blank", blank, help=f"mean of {len(blanks)}" if blanks and p.subtract_blank else "not subtracted"),
+        O.Metric("Blank", blank, help=f"mean of {len(blanks)}" if blank_used else "not subtracted"),
         O.Metric("Wavelength", f"{wl_txt} nm", help=f"− {fmt(p.ref_wl)} nm" if p.ref_wl else ("" if key == CUSTOM else m["name"].split(" — ")[0])),
     ]
     if p.curve_from == "file" and curve.model in ("linear", "linear0", "quadratic"):
@@ -426,7 +396,7 @@ def run(p, ctx):
         fig.update_xaxes(title_text=f"{x_word} [{unit}]", row=2, col=1)
     else:
         fig.update_xaxes(title_text=f"{x_word} [{unit}]", row=1, col=1)
-    fig.update_yaxes(title_text="absorbance − blank" if blank else "absorbance", row=1, col=1)
+    fig.update_yaxes(title_text="absorbance − blank" if blank_used else "absorbance", row=1, col=1)
     fig.update_layout(height=560 if fitted else 440, legend=dict(orientation="h", y=-0.14, x=0))
     outputs.append(O.Plot(fig, title=f"Standard curve — {curve.equation}" + (f", R² = {curve.r2:.5f}" if fitted else "")))
 
@@ -448,7 +418,7 @@ def run(p, ctx):
     params = pd.DataFrame([{"parameter": k, "value": float(f"{v:.6g}")} for k, v in curve.params.items()]
                           + ([{"parameter": "R²", "value": round(curve.r2, 6)}, {"parameter": "residual SD", "value": float(f"{curve.sy:.6g}")}] if fitted else []))
     notes = ([] if key == CUSTOM else [("Method", m["name"])]) + [("Wavelength (nm)", wl_txt + (f" − {p.ref_wl:g}" if p.ref_wl else "")), ("Curve", curve.equation),
-             ("Blank", f"mean of {len(blanks)} = {blank:.4f}" if blank else "not subtracted"), ("Standard unit", unit),
+             ("Blank", f"mean of {len(blanks)} = {blank:.4f}" if blank_used else "not subtracted"), ("Standard unit", unit),
              ("Sample volume of the standards (µL)", v_nom),
              ("Concentration", ("amount from curve / µL pipetted" if amount_mode else "curve(A − blank) × standard µL / sample µL") + " × dilution")]
     if p.extract_ml:
@@ -456,6 +426,6 @@ def run(p, ctx):
     sheets = {"Results": rdf, "Cuvettes": cdf, "Curve": params}
     if stds:
         sheets["Standards"] = sdf
-    book = write_workbook(ctx.out("assay_results.xlsx"), sheets, notes)
+    book = write_workbook(ctx.out("colorimetric-assay_results.xlsx"), sheets, notes)
     outputs.insert(0, O.File(book, label="Results workbook (.xlsx)", description="results, standards, every cuvette, settings", primary=True))
     return outputs

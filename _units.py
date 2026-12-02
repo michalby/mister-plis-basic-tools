@@ -1,4 +1,5 @@
-"""Unit tables shared by the calculators (files starting with "_" are not tools)."""
+"""Every unit table of the tools (files starting with "_" are not tools): the calculators' concentrations, volumes and
+masses, the standard-curve units of the assays and the plate assay's units."""
 
 from __future__ import annotations
 
@@ -15,8 +16,18 @@ VOLUME = {"L": 1.0, "mL": 1e-3, "µL": 1e-6, "nL": 1e-9}
 MASS = {"kg": 1e3, "g": 1.0, "mg": 1e-3, "µg": 1e-6, "ng": 1e-9}
 
 VOL_UNITS = list(VOLUME)
-CONC_UNITS = list(CONC)
 MASS_UNITS = list(MASS)
+
+# Standard curves (Colorimetric assay, Assay reagents): a standard's unit → (what it counts per mL, factor to that).
+# Concentrations are per mL; "… in cuvette" are amounts in the cuvette (results then come out per µL of sample).
+CONC_UNITS = {
+    "µg/mL": ("µg", 1.0), "mg/mL": ("µg", 1000.0), "µg/µL": ("µg", 1000.0), "mg/L": ("µg", 1.0), "ng/µL": ("µg", 1.0),
+    "g/L": ("µg", 1000.0), "µM": ("nmol", 1.0), "mM": ("nmol", 1000.0), "nM": ("nmol", 1e-3),
+}
+AMOUNT_UNITS = {"µg in cuvette": ("µg", 1.0), "ng in cuvette": ("µg", 1e-3), "nmol in cuvette": ("nmol", 1.0)}
+
+# Plate assay: a standard's unit → factor to µg/µL (= mg/mL, the base of the mass family above)
+PLATE_UNITS = {u: CONC[u][1] for u in ("µg/mL", "mg/mL", "µg/µL")}
 
 
 def conc_base(value: float, unit: str) -> tuple[float, str]:

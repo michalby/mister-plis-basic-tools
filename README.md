@@ -16,12 +16,18 @@ server loads by itself (its `bundled-tools.toml`). A lab's own tools live in a r
 |---|---|
 | `mister-plis-tools.toml` | this source's manifest: name `basic`, which toolkit API it needs, its requirements and translations |
 | `*.py` | one tool each; `_*.py` are helpers shared by the tools |
+| `_curves.py` | the standard curves (linear, through zero, quadratic, 4PL): fit, inverse, residuals, LOD/LOQ; a flat curve is refused |
+| `_plate.py` | Plate assay's work: reading plate-reader exports, the form and the calculation — another source can make a preset of it |
+| `_units.py` | every unit table: the calculators', the standard curves' and the plate's |
+| `_spectra.py` | reading spectra and Shimadzu photometric tables (decimal commas too), naming replicates, windows, plots |
 | `locale/pl.py` | the tools' texts in Polish |
 | `requirements.txt` | packages the tools need beyond MISTER PLIS's own |
 | `tests/` | end-to-end tests on synthetic data with known answers, the pages in both languages, the toolkit boundary |
 
 Tools import only `mister_plis.toolkit` (the API MISTER PLIS promises tools); helpers are imported relatively. A
-tool's `id` never changes: links to old results and the data it saves use it.
+tool's `id` never changes: links to old results and the data it saves use it. A tool source can only import its
+own helpers, so another source that builds on one of these (e.g. a lab's own preset of Plate assay, on `_plate.py`)
+keeps a byte-identical copy and a test that it stays so.
 
 ## Tests
 
@@ -31,6 +37,9 @@ With MISTER PLIS installed (or its checkout on `PYTHONPATH`) and this source's r
 python -m venv .venv && .venv/bin/pip install "mister-plis @ git+https://github.com/michalby/mister-plis@stable" -r requirements.txt pytest httpx
 .venv/bin/python -m pytest tests
 ```
+
+Or with a MISTER PLIS checkout next to this one and its own environment:
+`PYTHONPATH=../mister-plis ../mister-plis/.venv/bin/python -m pytest tests`.
 
 ## Licence
 

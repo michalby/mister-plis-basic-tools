@@ -1,4 +1,5 @@
-"""Standard curves for colorimetric assays: fit A = f(C), invert C = g(A), residuals, LOD / LOQ."""
+"""Standard curves of the assays (the only curve fitter: Colorimetric assay, Plate assay and the presets built on it):
+fit A = f(C), invert C = g(A), residuals, LOD / LOQ. A flat curve — standards that all read the same — is refused."""
 
 from __future__ import annotations
 
@@ -10,7 +11,12 @@ from scipy import optimize
 
 from mister_plis.toolkit import ToolError
 
+MODELS = [("linear", "Linear"), ("linear0", "Linear through zero"), ("quadratic", "Quadratic"), ("4pl", "4-parameter logistic")]
 MIN_POINTS = {"linear": 2, "linear0": 1, "quadratic": 3, "4pl": 4}
+NAMES = {"linear": "linear", "linear0": "linear", "quadratic": "quadratic", "4pl": "4PL"}
+FLAT = 1e-6  # a curve rising less than this share of the absorbances across the standards is flat
+FLAT_MESSAGE = ("The standard curve is flat — the standards give (almost) the same absorbance, so no concentration can be "
+                "read from it. Check the standard wells or cuvettes and their concentrations.")
 
 
 @dataclass
@@ -55,27 +61,40 @@ def _sign(v: float) -> str:
     return f"− {abs(v):.4g}" if v < 0 else f"+ {v:.4g}"
 
 
-def linear(slope: float, intercept: float, model: str = "manual") -> Curve:
-    if not slope:
-        raise ToolError("The slope of the standard curve is zero — the standards give the same absorbance.")
+def linear(slope: float, intercept: float, model: str = "manual", span: float | None = None, scale: float | None = None) -> Curve:
+    """A = slope·C + intercept. ``span`` (the standards' concentration range) and ``scale`` (their absorbances' size)
+    judge whether the slope is negligible; without them (a typed line) only a slope of practically 0 is refused."""
+    slope, intercept = float(slope), float(intercept)
+    if not (np.isfinite(slope) and np.isfinite(intercept)):
+        raise ToolError("The slope and intercept of the standard curve must be numbers.")
+    negligible = abs(slope) * span <= FLAT * scale if span and scale else abs(slope) < 1e-12
+    if negligible:
+        raise ToolError("The slope of the standard curve is zero — the standards give the same absorbance." if model == "manual" else FLAT_MESSAGE)
     return Curve(model, lambda c: slope * np.asarray(c, float) + intercept, lambda a: (np.asarray(a, float) - intercept) / slope,
                  {"slope": slope, "intercept": intercept}, f"A = {slope:.4g}·C {_sign(intercept)}", n_params=2 if model == "linear" else 1)
 
 
 def fit(model: str, conc, absb) -> Curve:
+    if model not in MIN_POINTS:
+        raise ToolError(f"Unknown curve model {model!r}")
     conc, absb = np.asarray(conc, float), np.asarray(absb, float)
+    if not (np.isfinite(conc).all() and np.isfinite(absb).all()):
+        raise ToolError("A standard has no number for its concentration or absorbance.")
     need = MIN_POINTS[model]
     if len(set(conc.tolist())) < need:
-        raise ToolError(f"The {dict(linear='linear', linear0='linear', quadratic='quadratic', **{'4pl': '4PL'})[model]} curve needs "
-                        f"at least {need} different standard concentrations.")
+        raise ToolError(f"The {NAMES[model]} curve needs at least {need} different standard concentrations.")
+    span = float(np.ptp(conc)) or float(np.abs(conc).max())
+    scale = max(float(np.ptp(absb)), float(np.abs(absb).max()))
+    if np.ptp(absb) <= FLAT * scale or not scale:  # every standard reads the same: any line through them has R² = 1
+        raise ToolError(FLAT_MESSAGE)
     if model == "linear":
         m, b = np.polyfit(conc, absb, 1)
-        curve = linear(float(m), float(b), "linear")
+        curve = linear(float(m), float(b), "linear", span, scale)
     elif model == "linear0":
         denom = float(np.sum(conc * conc))
         if not denom:
             raise ToolError("All standards are at zero.")
-        curve = linear(float(np.sum(conc * absb) / denom), 0.0, "linear0")
+        curve = linear(float(np.sum(conc * absb) / denom), 0.0, "linear0", span, scale)
         curve.equation = f"A = {curve.params['slope']:.4g}·C"
     elif model == "quadratic":
         qa, qb, qc = (float(v) for v in np.polyfit(conc, absb, 2))
@@ -113,9 +132,9 @@ def fit(model: str, conc, absb) -> Curve:
 
         curve = Curve("4pl", lambda c: f4(c, a4, b4, c4, d4), g, {"bottom": a4, "Hill slope": b4, "EC50": c4, "top": d4},
                       f"A = {d4:.4g} + ({a4:.4g} − {d4:.4g}) / (1 + (C/{c4:.4g})^{b4:.4g})", n_params=4)
-    else:  # pragma: no cover
-        raise ToolError(f"Unknown curve model {model!r}")
     pred = curve.f(conc)
+    if float(np.ptp(curve.f(np.linspace(conc.min(), conc.max(), 64)))) <= FLAT * scale or not np.isfinite(pred).all():
+        raise ToolError(FLAT_MESSAGE)  # a curve that hardly rises across the standards: concentrations from it are noise
     curve.residuals = absb - pred
     curve.r2 = _r2(absb, pred)
     return curve

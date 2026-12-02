@@ -6,14 +6,10 @@ import re
 
 from mister_plis.toolkit import ToolError
 
-# standard units: unit → (what the per-mL base is, factor to it)
-CONC_UNITS = {
-    "µg/mL": ("µg", 1.0), "mg/mL": ("µg", 1000.0), "µg/µL": ("µg", 1000.0), "mg/L": ("µg", 1.0), "ng/µL": ("µg", 1.0),
-    "g/L": ("µg", 1000.0), "µM": ("nmol", 1.0), "mM": ("nmol", 1000.0), "nM": ("nmol", 1e-3),
-}
-AMOUNT_UNITS = {"µg in cuvette": ("µg", 1.0), "ng in cuvette": ("µg", 1e-3), "nmol in cuvette": ("nmol", 1.0)}
+from ._curves import MODELS  # noqa: F401 (the tools import it from here)
+from ._units import AMOUNT_UNITS, CONC_UNITS
+
 UNIT_OPTIONS = list(CONC_UNITS) + list(AMOUNT_UNITS)
-MODELS = [("linear", "Linear"), ("linear0", "Linear through zero"), ("quadratic", "Quadratic"), ("4pl", "4-parameter logistic")]
 
 
 def num(s: str) -> float:

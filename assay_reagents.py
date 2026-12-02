@@ -124,10 +124,23 @@ tool = Tool(
                 "get how much of each reagent and standard to prepare for a number of samples.",
     tags=("bradford", "dc", "lowry", "bca", "folin", "phenolics", "reagent", "master mix", "standard curve", "cuvette", "protein"),
     live=True,
+    protocol=True,
     order=20,
     inputs=build_inputs(),
 )
 on_change(lambda: tool.inputs.__setitem__(slice(None), build_inputs()))
+
+
+@tool.label
+def label(p):
+    """The label of the reagents made from this result: the method, and for how many cuvettes."""
+    m = all_methods().get(p.method)
+    name = (m or {}).get("name", "").split(" — ")[0] if p.method != CUSTOM else ""
+    try:
+        n = p.n_samples * p.sample_reps + p.n_blanks + (len(parse_series(p[f"{p.method}__series"])) * p.std_reps if p.with_curve else 0)
+    except (ToolError, KeyError, AttributeError, TypeError, ValueError):
+        n = 0
+    return {"name": name or tr("Assay reagents"), "detail": tn(n, "{n} cuvette", "{n} cuvettes") if n else ""}
 
 
 def _fill(step: str, sample_ul: float, reagents: list[dict]) -> str:

@@ -1,32 +1,19 @@
-"""Shared helpers for spectra tools: reading files, naming, background, normalisation, Gaussians, plots."""
+"""Shared helpers for spectra and photometer files: reading two-column spectra and Shimadzu photometric tables,
+naming, background, windows, plots. (The lab tools' own spectra helpers — excitation letters, marker lines' wavelengths,
+normalisation, Gaussian fits — are in their source's _lab_spectra.py.)"""
 
 from __future__ import annotations
 
+import csv
 import re
 from pathlib import Path
 
 import numpy as np
 import plotly.graph_objects as go
-from scipy import optimize
 
 from mister_plis.toolkit import PALETTE, ToolError
 
 SPECTRUM_SUFFIXES = (".asc", ".txt", ".csv", ".dat", ".prn")
-
-# Letter A–F at the start (or, rarely, the end) of the fluorimeter file name → excitation / slit (from the lab's naming scheme)
-MODES = {
-    "A": ("412", "412 nm, slit 5"), "B": ("440", "440 nm, slit 5"), "C": ("470", "470 nm, slit 5"),
-    "D": ("412", "412 nm, slit 10"), "E": ("440", "440 nm, slit 10"), "F": ("470", "470 nm, slit 10"),
-}
-EXCITATIONS = [("440", "440 nm"), ("412", "412 nm"), ("470", "470 nm"), ("other", "other")]
-
-MARKERS = {
-    "green": [(680, "free LHCII"), (685, "PSII core"), (695, "PSII-bound LHCII"), (700, "LHCII aggregates"),
-              (720, "PSI core"), (737, "PSI-bound LHCI")],
-    "etiolated": [(632, "free Pchlide"), (653, "Pchlide:LPOR:NADPH"), (670, "Pchlide aggregates"),
-                  (680, "Chlide (after Shibata shift)"), (690, "Chlide:LPOR")],
-    "pchlide": [(637, "Pchlide"), (655, "Chl b"), (670, "Chlide a"), (672, "Chl a")],
-}
 
 _NUM = r"[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?"
 _LINE = re.compile(rf"^\s*({_NUM})\s*(?:[,;\t ]\s*)({_NUM})")
@@ -34,6 +21,9 @@ _LINE = re.compile(rf"^\s*({_NUM})\s*(?:[,;\t ]\s*)({_NUM})")
 
 def _num(s: str) -> float:
     return float(s.replace(",", "."))
+
+
+_trapezoid = getattr(np, "trapezoid", None) or getattr(np, "trapz")  # NumPy 2 renamed trapz; the tools run on NumPy 1.x too
 
 
 def read_xy(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
@@ -73,27 +63,57 @@ def read_xy(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     return x, y
 
 
-def mode_of(name: str, where: str = "first") -> str | None:
-    """Excitation mode from an UPPER-case letter A–F at the start ('EC3R1.ASC', ``where="first"``) or the end
-    ('C3R1E.ASC', ``where="last"``) of the file name; ``where="none"`` → never."""
-    stem = Path(name).stem
-    c = stem[:1] if where == "first" else stem[-1:] if where == "last" else ""
-    return c if c in MODES else None
+def read_shimadzu(path: str | Path) -> list[tuple[str, dict[float, float]]] | None:
+    """A Shimadzu photometric table: a row "WL/nm" with the wavelengths, a header row with "Sample Name", then one row
+    per sample → [(sample name, {wavelength: absorbance (NaN where the cell is empty)})]. Commas, semicolons or tabs
+    between columns, decimal points or commas. None when the file is not such a table (e.g. a spectrum)."""
+    lines = Path(path).read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    for h, line in enumerate(lines):
+        if not line.strip().strip('"').lower().startswith("wl"):
+            continue
+        sep = ";" if ";" in line else "\t" if "\t" in line else ","  # with ";" or tabs between columns, commas are decimal
+        rows = list(csv.reader(lines, delimiter=sep))
+        cols = {}
+        for i, cell in enumerate(rows[h][1:], start=1):
+            try:
+                cols[i] = _num(cell.strip())
+            except ValueError:
+                continue
+        if not cols:
+            continue
+        start, name_col = h + 1, 1  # the header search: "Sample Name" in one of the next rows names the column
+        for k in range(h + 1, min(h + 4, len(rows))):
+            lower = [c.strip().lower() for c in rows[k]]
+            if "sample name" in lower:
+                start, name_col = k + 1, lower.index("sample name")
+                break
+        out = []
+        for r in rows[start:]:
+            if not any(c.strip() for c in r):
+                continue
+            vals = {}
+            for i, wl in cols.items():
+                try:
+                    vals[wl] = _num(r[i].strip())
+                except (ValueError, IndexError):
+                    vals[wl] = float("nan")
+            name = r[name_col].strip() if len(r) > name_col else ""
+            if not name and not any(v == v for v in vals.values()):
+                continue
+            out.append((name or f"row {len(out) + 1}", vals))
+        return out
+    return None
 
 
-def split_name(stem: str, strip_mode: bool = True, where: str = "first") -> tuple[str, str]:
-    """'EC3R2' → ('C3', '2'); 'col0_2' / 'col0_r2' → ('col0', '2'); 'mut' → ('mut', '1'); 'pgr5' → ('pgr5', '1').
+def split_name(stem: str) -> tuple[str, str]:
+    """'col0_2' / 'col0_r2' / 'col0 R2' → ('col0', '2'); 'WTR2' → ('WT', '2'); 'mut' → ('mut', '1'); 'pgr5' → ('pgr5', '1').
 
-    A replicate is "_R2" / "-r2" / " 2" after a separator, or a capital "R2" straight after the name (fluorimeter
-    names) — never a lower-case "r" + digit, which ends many mutant names (pgr5, lhcr1).
-    With ``where="last"`` the mode letter is taken off the end instead: 'C3R2E' / 'C3_R2_E' → ('C3', '2')."""
-    name = stem
-    if strip_mode and mode_of(stem, where) and len(stem) > 2:
-        name = stem[1:].lstrip("_- ") if where == "first" else stem[:-1].rstrip("_- ")
-    m = re.search(r"[_\- ][Rr](\d+)$", name) or re.search(r"R(\d+)$", name) or re.search(r"[_\- ](\d+)$", name)
+    A replicate is "_R2" / "-r2" / " 2" after a separator, or a capital "R2" straight after the name — never a
+    lower-case "r" + digit, which ends many mutant names (pgr5, lhcr1)."""
+    m = re.search(r"[_\- ][Rr](\d+)$", stem) or re.search(r"R(\d+)$", stem) or re.search(r"[_\- ](\d+)$", stem)
     if m and m.start() > 0:
-        return name[:m.start()].rstrip("_- ") or name, m.group(1)
-    return name, "1"
+        return stem[:m.start()].rstrip("_- ") or stem, m.group(1)
+    return stem, "1"
 
 
 def unique_label(label: str, taken: set) -> str:
@@ -134,7 +154,7 @@ def window_area(x: np.ndarray, y: np.ndarray, lo: float, hi: float) -> float:
     m = (x >= lo) & (x <= hi) & np.isfinite(y)
     if m.sum() < 2:
         raise ToolError(f"No data between {lo:g} and {hi:g} nm")
-    return float(np.trapezoid(y[m], x[m]))
+    return float(_trapezoid(y[m], x[m]))
 
 
 def blank_problem(y: np.ndarray, background: np.ndarray | None) -> str | None:
@@ -147,86 +167,6 @@ def blank_problem(y: np.ndarray, background: np.ndarray | None) -> str | None:
         return ("is flat (all zero) after subtracting the background." if background is not None
                 else "contains only zeros.")
     return None
-
-
-_NORM_LABELS = {"psii": "PSII", "psi": "PSI", "free": "free Pchlide", "complex": "Pchlide:LPOR:NADPH", "peak": "peak"}
-
-
-def normalise(x: np.ndarray, y: np.ndarray, how: str, windows: dict) -> tuple[np.ndarray, str]:
-    """Returns (normalised y, y-axis label). Raises ToolError when there is nothing positive to divide by."""
-    if how == "none":
-        return y, "Fluorescence (background-subtracted)"
-    if how == "area":
-        v, what, label = np.trapezoid(np.nan_to_num(y), x), "total area", "Fluorescence (area = 1)"
-    elif how == "max":
-        v, what, label = np.nanmax(y), "maximum", "Fluorescence (max = 1)"
-    else:
-        lo, hi = windows[how]
-        v, _ = window_max(x, y, lo, hi)
-        name = _NORM_LABELS.get(how, how)
-        what, label = f"{name} maximum ({lo:g}–{hi:g} nm)", f"Fluorescence (max at {name} = 1)"
-    if not np.isfinite(v) or v <= 0:
-        state = "zero" if v == 0 else "negative" if v < 0 else "missing"
-        raise ToolError(f"can't normalise — its {what} is {state} after background subtraction "
-                        f"(the sample is no brighter than the blank there). Check the file, or choose another normalisation.")
-    return y / v, label
-
-
-# --- Gaussian decomposition -------------------------------------------------------------
-
-def gauss(x, a, mu, sigma):
-    return a * np.exp(-((x - mu) ** 2) / (2 * sigma**2))
-
-
-def fit_gaussians(x, y, centers, tol=2.0, fwhm=(4.0, 40.0), pad=25.0):
-    """Fit a sum of Gaussians whose centres may move ±tol nm. Returns dict or raises ToolError."""
-    centers = sorted(centers)
-    lo_x, hi_x = centers[0] - pad, centers[-1] + pad + 15
-    in_range = (x >= lo_x) & (x <= hi_x)
-    m = in_range & np.isfinite(y)
-    xs, ys = x[m], y[m]
-    if len(xs) < 3 * len(centers):
-        why = (f"the spectrum doesn't cover {lo_x:g}–{hi_x:g} nm" if not in_range.any()
-               else f"it has no usable values between {lo_x:g} and {hi_x:g} nm" if not m.any()
-               else f"only {len(xs)} points between {lo_x:g} and {hi_x:g} nm")
-        raise ToolError(f"can't fit {len(centers)} Gaussians — {why}; at least {3 * len(centers)} are needed.")
-    if np.nanmax(np.abs(ys)) == 0:
-        raise ToolError(f"can't fit Gaussians — the spectrum is flat (all zero) between {lo_x:g} and {hi_x:g} nm.")
-    k = 2 * np.sqrt(2 * np.log(2))
-    p0, lo, hi = [], [], []
-    ymax = float(np.nanmax(ys)) or 1.0
-    for c in centers:
-        p0 += [max(float(np.interp(c, xs, ys)) * 0.5, ymax * 0.05), c, 10.0 / k]
-        lo += [0.0, c - tol, fwhm[0] / k]
-        hi += [ymax * 3, c + tol, fwhm[1] / k]
-
-    def model(xx, *p):
-        return sum(gauss(xx, *p[i:i + 3]) for i in range(0, len(p), 3))
-
-    try:
-        popt, _ = optimize.curve_fit(model, xs, ys, p0=p0, bounds=(lo, hi), maxfev=40000)
-    except (RuntimeError, ValueError) as e:
-        raise ToolError(f"Gaussian fit did not converge: {e}") from None
-    fit = model(xs, *popt)
-    ss_res = float(np.sum((ys - fit) ** 2))
-    ss_tot = float(np.sum((ys - ys.mean()) ** 2)) or 1.0
-    comps = []
-    for i, c in enumerate(centers):
-        a, mu, s = popt[3 * i:3 * i + 3]
-        comps.append({"nominal": c, "center": mu, "fwhm": s * k, "amplitude": a, "area": a * abs(s) * np.sqrt(2 * np.pi)})
-    total = sum(c["area"] for c in comps) or 1.0
-    for c in comps:
-        c["fraction"] = c["area"] / total
-    return {"components": comps, "r2": 1 - ss_res / ss_tot, "x": xs, "fit": fit, "params": popt}
-
-
-def parse_centers(text: str, default: list[float]) -> list[float]:
-    if not text.strip():
-        return default
-    try:
-        return sorted(float(t) for t in re.split(r"[,;\s]+", text.strip()) if t)
-    except ValueError:
-        raise ToolError("Gaussian centres must be numbers, e.g. 680, 685, 695") from None
 
 
 # --- plotting ----------------------------------------------------------------------------
