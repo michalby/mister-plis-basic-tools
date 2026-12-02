@@ -26,6 +26,18 @@ import pytest  # noqa: E402
 FOLDER = {"name": "basic", "package": "basic_tools", "path": HERE, "url": "", "commit": ""}
 
 
+@pytest.fixture(scope="session", autouse=True)
+def open_server():
+    """A server without an account sends every page to /login (MISTER PLIS 0.35.0+, access.first_account_needed): the
+    tests use it without accounts, as MISTER PLIS's own conftest.py does."""
+    from mister_plis import access
+
+    import mister_plis.app  # noqa: F401  (sets access.needs_accounts, which this replaces)
+
+    access.needs_accounts = lambda: False
+    yield
+
+
 @pytest.fixture(scope="session")
 def client():
     """MISTER PLIS with these tools, as people use it (pages, API, translations)."""
