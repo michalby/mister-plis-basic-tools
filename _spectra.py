@@ -54,6 +54,9 @@ def read_xy(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     if len(xs) < 3:
         raise ToolError(f"{Path(path).name}: no wavelength/value columns found")
     x, y = np.asarray(xs), np.asarray(ys)
+    bad = int(np.sum(~(np.isfinite(x) & np.isfinite(y))))
+    if bad:
+        raise ToolError(f"{Path(path).name}: {bad} of its values are not numbers (NaN or infinite) — check the file.")
     order = np.argsort(x, kind="stable")
     x, y = x[order], y[order]
     if np.any(np.diff(x) == 0):

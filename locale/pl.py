@@ -552,4 +552,6 @@ PL: dict[str, str] = {
     '{0}: no absorbance value at {1} nm.': '{0}: brak wartości absorbancji przy {1} nm.',
     '{n} cuvette|{n} cuvettes': '{n} kuweta|{n} kuwety|{n} kuwet',
     'µg (nmol for molar units)': 'µg (nmol dla jednostek molowych)',
+    # December 2026 audit
+    '{0}: {1} of its values are not numbers (NaN or infinite) — check the file.': '{0}: wartości niebędące liczbami (NaN lub nieskończoność): {1} — sprawdź plik.',
 }
