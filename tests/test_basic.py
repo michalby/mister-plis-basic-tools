@@ -635,7 +635,7 @@ def test_solution_and_dilution_in_polish(polish, client):
     assert "Roztwory i rozcieńczenia" in page and "Masa molowa" in page
     job = polish.post("/api/tools/molarity/run", json={"params": {"compound": "sucrose", "conc": 250, "volume": 100}}).json()
     labels = [o.get("label") for o in job["outputs"] if o["kind"] == "metric"]
-    assert labels[0] == "Masa odważki" and "Stężenie procentowe" in labels
+    assert labels[0] == "Masa naważki" and "Stężenie procentowe" in labels
     assert "Sacharoza (342.3 g/mol): odważyć" in next(o["html"] for o in job["outputs"] if o["kind"] == "html")
     assert job["heading"] == "Sacharoza · 250 mM"
     bad = polish.post("/api/tools/molarity/run", json={"params": {"compound": "sucrose", "conc": "abc", "volume": 100}}).json()
