@@ -19,6 +19,9 @@ _NUM = r"[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?"
 _LINE = re.compile(rf"^\s*({_NUM})\s*(?:[,;\t ]\s*)({_NUM})")
 
 
+_COMMA_NUM = re.compile(r"^[+-]?(?:\d+|\d*,\d+)(?:[eE][+-]?\d+)?$")  # a number with a decimal comma (or whole)
+
+
 def _num(s: str) -> float:
     return float(s.replace(",", "."))
 
@@ -32,7 +35,7 @@ def read_xy(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     Header lines are skipped, the result is sorted by wavelength and duplicates averaged.
     """
     xs, ys = [], []
-    with Path(path).open("r", encoding="utf-8", errors="ignore") as f:
+    with Path(path).open("r", encoding="utf-8-sig", errors="ignore") as f:  # -sig: a BOM isn't part of the first line
         for line in f:
             line = line.strip().strip('"')
             # "600.0,   13.988" or "600,0;13,988" (decimal comma with ; separator)
@@ -40,6 +43,9 @@ def read_xy(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
                 parts = [p.strip().strip('"') for p in line.split(";")]
             elif "\t" in line:
                 parts = [p.strip().strip('"') for p in line.split("\t")]
+            elif (len(ws := line.split()) >= 2 and all(_COMMA_NUM.match(w) for w in ws[:2])
+                  and any("," in w for w in ws[:2])):
+                parts = ws  # "400,0 0,1234": decimal commas, spaces between the columns
             elif line.count(",") == 1 or (line.count(",") > 1 and " " not in line):
                 parts = [p.strip().strip('"') for p in line.split(",")]
             else:

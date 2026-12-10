@@ -263,6 +263,9 @@ def run(p, ctx):
     missing = [c for c in stds if c["conc"] in (None, "")]
     if missing:
         names = list(dict.fromkeys(c["name"] for c in missing))
+        tube = [re.search(r"(\d+)\s*$", n) for n in names]
+        if all(tube):  # numbered tubes ("std 1" … "std 10"): the series in their numbers' order, not the files' (std10 < std2)
+            names = [n for _, n in sorted(zip((int(t.group(1)) for t in tube), names), key=lambda x: x[0])]
         if not series:
             raise ToolError(f"No concentration for the standards {', '.join(names[:6])} — type them into the Standard column or fill in the series.")
         if len(names) != len(series):

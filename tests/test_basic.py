@@ -650,3 +650,28 @@ def test_solution_and_dilution_in_polish(polish, client):
         names = [o[1] for o in opts[:-1]]
         assert names == sorted(names, key=alphabetical_key), lang
         assert opts[-1][0] == "custom"
+
+
+def test_numbered_standards_take_the_series_in_their_numbers_order(env, tmp_path):
+    """std1 … std10, listed std1, std10, std2 … (as files sort): each gets its own number's concentration."""
+    upload, suggest, run = env
+    series = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]
+    rows = [(f"std{i + 1}", 0.05 + 0.01 * c) for i, c in sorted(enumerate(series), key=lambda x: str(x[0] + 1))]
+    rows += [("x", 0.05 + 0.01 * 85)]  # off the middle: a fit to shuffled points still passes through the mean
+    (fid,) = upload(shimadzu_csv(tmp_path / "tubes.CSV", rows))
+    table_rows = suggest("colorimetric-assay", "samples", [fid])
+    job = ok(run("colorimetric-assay", {"files": [fid], "samples": table_rows, "series": ", ".join(map(str, series)),
+                                        "unit": "µg/mL", "model": "linear", "subtract_blank": False}))
+    res = {r["Sample"]: r for r in table(job, "Concentration in the original")}
+    assert float(res["x"]["Concentration [µg/mL]"]) == pytest.approx(85, rel=0.01)
+
+
+
+def test_a_spectrum_with_decimal_commas_and_spaces(env, tmp_path):
+    """"400,0 0,1234" (decimal commas, a space between the columns) and a BOM: read, not as zeros or one point short."""
+    read_xy = importlib.import_module(f"{FOLDER['package']}._spectra").read_xy
+    for name, text in (("comma.txt", "400,0 0,1234\n401,0 0,2\n402,0 0,3\n"), ("bom.txt", "\ufeff400\t0.1234\n401\t0.2\n402\t0.3\n"),
+                       ("three.csv", "400, 0.1234, 5\n401, 0.2, 5\n402, 0.3, 5\n")):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        x, y = read_xy(tmp_path / name)
+        assert list(x) == [400, 401, 402] and list(y) == pytest.approx([0.1234, 0.2, 0.3]), name
