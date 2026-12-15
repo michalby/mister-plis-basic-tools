@@ -554,4 +554,22 @@ PL: dict[str, str] = {
     'µg (nmol for molar units)': 'µg (nmol dla jednostek molowych)',
     # December 2026 audit
     '{0}: {1} of its values are not numbers (NaN or infinite) — check the file.': '{0}: wartości niebędące liczbami (NaN lub nieskończoność): {1} — sprawdź plik.',
+    # plate assay: equal concentrations with buffer, receipts
+    "Bring samples to": "Wyrównaj stężenie próbek do",
+    "a chosen concentration": "wybranego stężenia",
+    "the concentration of the most dilute sample": "stężenia najbardziej rozcieńczonej próbki",
+    "Round volumes to": "Zaokrąglanie objętości",
+    "decimals": "miejsc po przecinku",
+    "Final concentration": "Stężenie końcowe",
+    "chosen": "wartość wybrana",
+    "+ buffer [µL]": "+ bufor [µL]",
+    "= volume [µL]": "= objętość [µL]",
+    "Common concentration": "Wspólne stężenie",
+    "no common concentration — volumes only": "bez wyrównywania — tylko objętości",
+    "With an amount per sample: the buffer to add to each sample so that all have the same concentration.": "Przy podanej ilości na próbkę: ile buforu dodać do każdej próbki, aby wszystkie miały to samo stężenie.",
+    "the most dilute sample": "najbardziej rozcieńczona próbka",
+    "Sample µL": "Próbka µL",
+    "Buffer µL": "Bufor µL",
+    "Each sample: sample + buffer = **{0} µL** → **{1} µg/µL** ({2} µg).": "Każda próbka: próbka + bufor = **{0} µL** → **{1} µg/µL** ({2} µg).",
+    "Too dilute to reach {0} µg/µL: **{1}** — use the whole stated volume with no buffer; their concentration stays lower.": "Próbki zbyt rozcieńczone, aby uzyskać {0} µg/µL: **{1}** — należy użyć całej podanej objętości bez buforu; ich stężenie pozostanie niższe.",
 }

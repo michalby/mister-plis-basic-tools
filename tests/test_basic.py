@@ -195,6 +195,16 @@ def test_plate_assay(env, tmp_path):
     assert float(res["WT"]["Concentration [µg/mL]"]) == pytest.approx(800, rel=0.001)
     assert float(res["mut"]["Concentration [µg/mL]"]) == pytest.approx(1300, rel=0.001)
     assert float(res["WT"]["µL for 20 µg"]) == pytest.approx(25, rel=0.01)
+    # every sample brought to the most dilute one's concentration (0.8 µg/µL): 20 µg in 25 µL each
+    job = ok(run("plate-assay", {"plate": [uid], "layout": layout, "unit": "µg/mL", "model": "quadratic", "subtract_blank": True,
+                                 "target_ug": 20, "equalise": "lowest", "decimals": 2}))
+    res = {r["Sample"]: r for r in table(job, "Concentration")}
+    assert float(metric(job, "Final concentration")["raw"]) == pytest.approx(0.8, rel=0.001)
+    assert float(res["mut"]["+ buffer [µL]"]) == pytest.approx(25 - 20 / 1.3, abs=0.01)
+    assert float(res["WT"]["+ buffer [µL]"]) == 0 and float(res["mut"]["= volume [µL]"]) == pytest.approx(25)
+    fixed = ok(run("plate-assay", {"plate": [uid], "layout": layout, "unit": "µg/mL", "model": "quadratic", "subtract_blank": True,
+                                   "target_ug": 20, "equalise": "fixed", "pre_conc": 1}))
+    assert any(o["kind"] == "alert" and "WT" in o.get("html", "") for o in fixed.outputs)  # 0.8 µg/µL can't reach 1
     for model in ("linear", "linear0", "4pl"):
         ok(run("plate-assay", {"plate": [uid], "layout": layout, "model": model}))
     bad = run("plate-assay", {"plate": [uid], "layout": {"A1": {"role": "sample", "name": "x"}}})

@@ -13,10 +13,17 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from mister_plis.toolkit import PALETTE, SEQUENTIAL, ToolError, fmt, md_escape, inputs as I, outputs as O, write_workbook
+
+try:  # toolkit 1.3 and newer; these tools still load on 1.0
+    from mister_plis.toolkit import TOOLKIT_VERSION
+except ImportError:
+    TOOLKIT_VERSION = "1.0"
 from ._curves import MODELS, fit
 from ._units import PLATE_UNITS
 
 ROWS = "ABCDEFGHIJKLMNOP"
+# a server whose results can have a receipt (toolkit 1.5: outputs.Table/Metric(receipt=...)) — older ones show the table only
+RECEIPTS = tuple(int(x) for x in TOOLKIT_VERSION.split(".")[:2]) >= (1, 5)
 DECIMAL_COMMA = re.compile(r"^\s*[+-]?\d*,\d+(?:[eE][+-]?\d+)?\s*$")
 
 # what a preset changes: its texts, its result column and table, and its workbook (named after the tool's id)
@@ -43,7 +50,37 @@ def plate_inputs(labels: dict = GENERIC) -> list:
         I.Checkbox("in_range_only", "Average only wells inside the standard range", default=True,
                    help="With a dilution series (1×, 2×, 4×…), wells too concentrated or too dilute for the curve are left out of the mean."),
         I.Number("target_ug", labels["amount_label"], required=False, min=0, unit="µg", placeholder="optional", help=labels["amount_help"]),
+        I.Select("equalise", "Bring samples to", default="none",
+                 options=[("none", "no common concentration — volumes only"), ("lowest", "the concentration of the most dilute sample"),
+                          ("fixed", "a chosen concentration")],
+                 help="With an amount per sample: the buffer to add to each sample so that all have the same concentration."),
+        I.Number("pre_conc", "Common concentration", default=1, min=0.0001, unit="µg/µL", show_if={"equalise": "fixed"}),
+        I.Integer("decimals", "Round volumes to", default=2, min=0, max=3, unit="decimals"),
     ]
+
+
+def _equalise(p, res: list, amount_col: str, decimals: int):
+    """Every sample brought to one concentration with buffer, the amount per sample in each: adds "+ buffer [µL]" and
+    "= volume [µL]" to the rows. → (the concentration in µg/µL, the volume of each, the samples too dilute for it)."""
+    ugul = [r.get("_ugul") for r in res]
+    valid = [c for c in ugul if c is not None and np.isfinite(c) and c > 0]
+    if not valid:
+        return None
+    pre = min(valid) if p.equalise == "lowest" else float(p.pre_conc)
+    if not pre or pre <= 0:
+        raise ToolError("The common concentration must be above 0.")
+    total = p.target_ug / pre
+    low = []
+    for r, c in zip(res, ugul):
+        if c is None or not np.isfinite(c) or c <= 0:
+            r["+ buffer [µL]"] = r["= volume [µL]"] = None
+            continue
+        vs = p.target_ug / c
+        if total - vs < -1e-9:
+            low.append(r["Sample"])
+        r["+ buffer [µL]"] = round(max(total - vs, 0.0), decimals)
+        r["= volume [µL]"] = round(max(total, vs), decimals)
+    return pre, round(total, decimals), low
 
 
 # ---------------------------------------------------------------- reading plates
@@ -189,6 +226,8 @@ def run_plate(p, ctx, labels: dict = GENERIC) -> list:
     order = list(dict.fromkeys(wdf["sample"]))
     col = f"conc. [{unit}]"
     res = []
+    amount_col = f"µL for {fmt(p.target_ug)} µg" if p.target_ug else ""
+    decimals = 2 if p.get("decimals") is None else int(p.decimals)
     for s in order:
         sub = wdf[wdf["sample"] == s]
         used = sub
@@ -207,14 +246,20 @@ def run_plate(p, ctx, labels: dict = GENERIC) -> list:
                         else "; ".join(sorted({n for n in sub["note"] if n})))}
         if p.target_ug:
             ugul = mean * PLATE_UNITS[unit]
-            row[f"µL for {fmt(p.target_ug)} µg"] = round(p.target_ug / ugul, 2) if ugul > 0 else None
+            row[amount_col] = round(p.target_ug / ugul, decimals) if ugul > 0 else None
+            row["_ugul"] = ugul
         if not len(ok):
             row["note"] = (row["note"] + "; " if row["note"] else "") + "no value from the curve"
         res.append(row)
+    equal = _equalise(p, res, amount_col, decimals) if p.target_ug and p.get("equalise") in ("lowest", "fixed") else None
+    for row in res:
+        row.pop("_ugul", None)
     rdf = pd.DataFrame(res)
+    conc_col = f"{labels['result']} [{unit}]"
 
+    no_receipt = {"receipt": False} if RECEIPTS else {}
     outputs += [
-        O.Metric("R²", curve.r2, sig=5, highlight=True, help=dict(MODELS)[p.model]),
+        O.Metric("R²", curve.r2, sig=5, highlight=True, help=dict(MODELS)[p.model], **no_receipt),
         O.Metric("Curve", curve.equation, help=f"C = concentration in the well [{unit}]"),
         O.Metric("Blank (mean A)", blank, help=f"{len(blanks)} wells" if blank_used else "not subtracted"),
         O.Metric("Standards", len(stds), help=f"{len(set(sc))} concentrations, {fmt(sc.min())}–{fmt(sc.max())} {unit}"),
@@ -225,10 +270,23 @@ def run_plate(p, ctx, labels: dict = GENERIC) -> list:
         if lod == lod:
             outputs.append(O.Metric("LOD / LOQ", f"{fmt(lod, 3)} / {fmt(loq, 3)}",
                                     help=f"{unit} in the well: 3.3·s / slope, 10·s / slope (s = residual SD {fmt(curve.sy, 3)})"))
+    if equal:
+        pre, each, low = equal
+        outputs += [O.Metric("Final concentration", pre, unit="µg/µL", highlight=True,
+                             help="the most dilute sample" if p.equalise == "lowest" else "chosen"),
+                    O.Markdown(f"Each sample: sample + buffer = **{fmt(each)} µL** → **{fmt(pre, 3)} µg/µL** ({fmt(p.target_ug)} µg).")]
+        if low:
+            outputs.append(O.Alert(f"Too dilute to reach {fmt(pre, 3)} µg/µL: **{', '.join(map(md_escape, map(str, low)))}** — "
+                                   "use the whole stated volume with no buffer; their concentration stays lower.", "warning"))
     out_of_range = rdf.loc[rdf["note"].str.contains("standard|curve"), "Sample"].tolist()
     if out_of_range:
         outputs.append(O.Alert(f"Outside the standard range: **{', '.join(map(md_escape, map(str, out_of_range)))}** — dilute and re-measure, or treat as estimates.", "warning"))
-    outputs.append(O.Table(rdf, title=labels["table"], download=labels["download"]))
+    receipt = None
+    if RECEIPTS and p.target_ug:  # the volumes to pipette, on a strip of paper for the bench
+        receipt = {"Sample": "Sample", conc_col: "", amount_col: "Sample µL"}
+        if equal:
+            receipt["+ buffer [µL]"] = "Buffer µL"
+    outputs.append(O.Table(rdf, title=labels["table"], download=labels["download"], **({"receipt": receipt} if receipt else {})))
 
     # standard curve with its residuals
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.74, 0.26], vertical_spacing=0.05)
