@@ -593,6 +593,46 @@ def test_molar_compound_list(client):
     assert "Putrescine dihydrochloride" not in client.get("/tool/molarity").text
 
 
+def test_the_list_is_the_inventorys_reagents_used_last(client, monkeypatch):
+    """No built-in compounds: the 20 reagents used last, alphabetical; any other one from the inventory; an older
+    result's reagent is still known."""
+    from mister_plis.toolkit import alphabetical_key
+
+    molarity = importlib.import_module(registry.get("molarity").run_fn.__module__)
+    stock = [{"no": str(i), "name": f"Salt {chr(64 + i)}", "molar_mass": 100.0 + i, "purity": None} for i in range(1, 26)]
+    stock += [{"no": "30", "name": "Agar", "molar_mass": None, "purity": None}, {"no": "31", "name": "HCl", "molar_mass": 36.46, "purity": 37.0}]
+    monkeypatch.setattr(molarity, "lab_reagents", lambda: stock)
+    clock = iter(range(1000))
+    monkeypatch.setattr(molarity.time, "time", lambda: float(next(clock)))
+
+    def spec(name="compound"):
+        page = client.get("/tool/molarity").text
+        s = json.loads(re.search(r'<script type="application/json" id="tool-spec">(.*?)</script>', page, re.S).group(1))
+        return next(i for i in s["inputs"] if i.get("name") == name)
+
+    def make(**params):
+        return client.post("/api/tools/molarity/run", json={"params": {"conc": 1, "conc__unit": "M", "volume": 1, "volume__unit": "L", **params}}).json()
+
+    assert [o[0] for o in spec()["options"]] == ["more", "custom"]  # nothing used yet
+    assert len(spec("reagent")["options"]) == 27
+    for i in range(25, 0, -1):
+        job = make(compound="more", reagent=str(i))
+        assert job["status"] == "done" and job["outputs"][0]["value"] == f"{100 + i}", job
+    opts = spec()["options"]
+    assert [o[0] for o in opts] == [f"reagent:{i}" for i in range(1, 21)] + ["more", "custom"]
+    assert [o[1] for o in opts[:-2]] == sorted((o[1] for o in opts[:-2]), key=alphabetical_key)
+    assert {"reagent:25", "nacl"} <= {o[0] for o in spec()["more"]}
+    assert make(compound="reagent:25")["heading"] == "Salt Y · 1 M"
+    assert "reagent:25" in [o[0] for o in spec()["options"]]  # used again: back in the list, the oldest one out
+    assert "reagent:20" not in [o[0] for o in spec()["options"]]
+    assert "no molar mass" in make(compound="more", reagent="30")["error"]
+    assert make(compound="more", reagent="30", kind="wv", percent=1)["status"] == "done"
+    assert any("37 %" in o.get("html", "") + o.get("text", "") for o in make(compound="more", reagent="31")["outputs"])
+    stock[:] = [r for r in stock if r["no"] != "25"]  # disposed of: not offered, but its results still open
+    assert "reagent:25" not in [o[0] for o in spec()["options"]]
+    assert make(compound="reagent:25")["outputs"][0]["value"] == "125"
+
+
 def test_molar_compound_list_is_utf8(client):
     """Saved compounds are a UTF-8 file, whatever the system's code page (Windows): subscripts and Greek letters too."""
     from mister_plis.toolkit import tool_data_file
@@ -610,7 +650,7 @@ def test_molar_compound_list_is_utf8(client):
 def test_calculators_on_paper(client):
     items = []
     for tid, params in [("molarity", {"compound": "nacl", "conc": 150, "volume": 500}),
-                        ("molarity", {"mode": "dilute", "solve": "v1", "c1": 1, "c2": 10, "v2": 50})]:
+                        ("molarity", {"mode": "dilute", "compound": "nacl", "solve": "v1", "c1": 1, "c2": 10, "v2": 50})]:
         j = client.post(f"/api/tools/{tid}/run", json={"params": params}).json()
         assert j["status"] == "done" and j["report"]
         items.append({"tool_id": tid, "params": params, "outputs": j["outputs"], "heading": j["tool_name"]})

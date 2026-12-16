@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 
-from mister_plis.toolkit import Tool, ToolError, alphabetical_key, fmt, md_escape, tool_data_file, inputs as I, outputs as O
+from mister_plis.toolkit import Tool, ToolError, alphabetical_key, fmt, lab_reagents, md_escape, tool_data_file, tool_data_json, inputs as I, outputs as O
 from ._units import CONC, MASS, MOLAR, VOL_UNITS, VOLUME, best, show
 
 # Compounds people add from the page. Stored on the server (not in git), shared by the whole lab.
@@ -29,6 +30,8 @@ def _write(data: dict) -> None:
     tmp.write_text(json.dumps(dict(sorted(data.items(), key=lambda kv: kv[0].lower())), indent=1, ensure_ascii=False), encoding="utf-8")
     tmp.replace(USER_FILE)
 
+
+# The compounds the list had before it showed the lab's own reagents: not offered, but results made with one still open.
 COMPOUNDS = {  # g/mol
     "nacl": ("NaCl", 58.44), "kcl": ("KCl", 74.55), "mgcl2_6h2o": ("MgCl₂·6H₂O", 203.30), "mgcl2": ("MgCl₂ (anhydrous)", 95.21),
     "cacl2_2h2o": ("CaCl₂·2H₂O", 147.01), "mgso4_7h2o": ("MgSO₄·7H₂O", 246.47), "kno3": ("KNO₃", 101.10), "nh4no3": ("NH₄NO₃", 80.04),
@@ -42,11 +45,75 @@ COMPOUNDS = {  # g/mol
     "digitonin": ("Digitonin", 1229.31), "aminocaproic": ("6-Aminocaproic acid", 131.17), "bistris": ("BisTris-HCl", 245.70),
 }
 
+
+# The inventory's reagents used here, for the whole lab: number → {"name", "molar_mass", "purity", "used": time}. All are
+# kept (an older result needs its reagent); the list shows the ones used last.
+LISTED = 20
+
+
+def _used():
+    return tool_data_json("molarity", "reagents.json", default={})
+
+
+def used_reagents() -> dict[str, dict]:
+    data = _used().load()
+    return {str(k): v for k, v in data.items() if isinstance(v, dict) and v.get("name")} if isinstance(data, dict) else {}
+
+
+def reagents() -> dict[str, dict]:
+    """The inventory now, by number."""
+    return {r["no"]: r for r in lab_reagents()}
+
+
+def find_reagent(no: str) -> dict | None:
+    """As the inventory has it now, else (no longer there) as it was when last used."""
+    return reagents().get(no) or used_reagents().get(no)
+
+
+def remember(no: str) -> None:
+    r = reagents().get(no)
+    if r:
+        entry = {"name": r["name"], "molar_mass": r["molar_mass"], "purity": r["purity"], "used": time.time()}
+        _used().update(lambda data: {**(data if isinstance(data, dict) else {}), no: entry})
+
+
+def _reagent_label(no: str, r: dict) -> str:
+    mw = r.get("molar_mass")
+    return r["name"] + (f"  ·  {mw:g} g/mol" if mw else "") + f"  ·  #{no}"
+
+
 def compound_options():
-    """Built-in and lab-added compounds in one alphabetical list (not two blocks), then "Other"."""
-    builtin = [(k, v[0] + f"  ·  {v[1]:g} g/mol") for k, v in COMPOUNDS.items() if v[1]]
-    mine = [(f"user:{name}", f"{name}  ·  {mw:g} g/mol  ★") for name, mw in user_compounds().items()]
-    return sorted(builtin + mine, key=lambda o: alphabetical_key(o[1])) + [("custom", "Other — enter name and molar mass…")]
+    """The reagents used last and the compounds the lab added, in one alphabetical list; then the rest of the
+    inventory, and "Other"."""
+    now = reagents()
+    last = sorted(((no, r) for no, r in used_reagents().items() if no in now), key=lambda x: -float(x[1].get("used") or 0))[:LISTED]
+    out = [(f"reagent:{no}", _reagent_label(no, now[no])) for no, _ in last]
+    out += [(f"user:{name}", f"{name}  ·  {mw:g} g/mol  ★") for name, mw in user_compounds().items()]
+    return sorted(out, key=lambda o: alphabetical_key(o[1])) + ([("more", "Another reagent from the inventory…")] if now else []) \
+        + [("custom", "Other — enter name and molar mass…")]
+
+
+def older_compounds():
+    """What an older result may have been made with: a reagent not used lately, or one of the former built-in list."""
+    now = reagents()
+    return [(f"reagent:{no}", _reagent_label(no, now.get(no) or r)) for no, r in used_reagents().items()] \
+        + [(k, f"{name}  ·  {mw:g} g/mol") for k, (name, mw) in COMPOUNDS.items()] + [("more", "Another reagent from the inventory…")]
+
+
+def reagent_options():
+    return sorted([(no, _reagent_label(no, r)) for no, r in reagents().items()], key=lambda o: alphabetical_key(o[1])) \
+        or [("", "— no reagents in the inventory —")]
+
+
+def older_reagents():
+    return [(no, _reagent_label(no, r)) for no, r in used_reagents().items()]
+
+
+def reagent_no(p) -> str:
+    """The number of the inventory's reagent chosen, "" for any other compound."""
+    if p.compound == "more":
+        return p.reagent or ""
+    return p.compound[8:] if p.compound.startswith("reagent:") else ""
 
 
 def saved_options():
@@ -58,6 +125,10 @@ def molar_mass(key: str, p) -> tuple[float | None, str]:
     if key.startswith("user:"):
         name = key[5:]
         return user_compounds().get(name), name
+    no = reagent_no(p)
+    if no:
+        r = find_reagent(no) or {}
+        return r.get("molar_mass"), r.get("name") or f"#{no}"
     if key == "custom":
         return p.mw, (p.new_name or "the compound")
     if key in COMPOUNDS:
@@ -119,7 +190,8 @@ DIL_UNITS = MOLAR + ["g/L", "mg/mL", "µg/mL", "ng/mL", "% (w/v)", "% (v/v)", "�
 MOLES = {"mol": 1, "mmol": 1e-3, "µmol": 1e-6, "nmol": 1e-9}
 
 # The base's inventory opens this tool from a reagent's page ("Make a solution") with
-# ?compound=custom&new_name=…&mw=…&purity=…&density= (modules/inventory/calculator.py): keep those input names.
+# ?compound=more&reagent=<its number>&purity=…&density=, or for a calculator without its list with
+# ?compound=custom&new_name=…&mw=… (modules/inventory/calculator.py): keep those input names.
 tool = Tool(
     id="molarity",  # kept from the old "Molar solution": links and the saved compounds stay
     name="Solution & dilution",
@@ -134,8 +206,11 @@ tool = Tool(
     order=10,
     inputs=[
         I.Select("mode", "How", options=MODES),
-        I.Select("compound", "Compound", options=compound_options, default="nacl", sort=True,
-                 help="★ = added by someone in the lab. Pick “Other” to add a new one."),
+        I.Select("compound", "Compound", options=compound_options, more=older_compounds, default="custom", sort=True,
+                 help="The reagents used here last, from the lab's inventory. ★ = added by someone in the lab. "
+                      "Pick “Other” for one that isn't in the inventory."),
+        I.Select("reagent", "Reagent", options=reagent_options, more=older_reagents, sort=True, required=False,
+                 show_if={"compound": "more"}, help="Once used, it is in the list above."),
         I.Text("new_name", "Name", show_if={"compound": "custom"}),
         I.Number("mw", "Molar mass", min=0, unit="g/mol", required=False, show_if={"compound": "custom"},
                  help="Needed for molar concentrations; optional otherwise."),
@@ -205,6 +280,8 @@ def _need(p, *names, zero=False):
 
 
 def _compound(p):
+    if p.compound == "more" and not p.reagent:
+        raise ToolError("Pick a reagent.")
     mw, name = molar_mass(p.compound, p)
     if p.compound.startswith("user:") and mw is None:
         raise ToolError("That compound is no longer in the list — reload the page.")
@@ -243,7 +320,9 @@ def dissolve(p):
     if kind == "molar":
         (c,) = _need(p, "conc", zero=zero)
         if not mw:
-            raise ToolError("Enter the molar mass." if p.compound == "custom" else "Pick a compound with a molar mass.")
+            raise ToolError("Enter the molar mass." if p.compound == "custom" else
+                            "The inventory has no molar mass for this reagent. Add it there, or pick “Other” and enter it."
+                            if reagent_no(p) else "Pick a compound with a molar mass.")
         per_l = c * CONC[p.conc_unit][1] * mw  # g of pure compound per L of solution
     elif kind == "mass":
         (c,) = _need(p, "mass_conc", zero=zero)
@@ -354,6 +433,9 @@ def run_dissolve(p):
         text = f"Dissolve **{show(as_mass, MASS)}** of {what} and fill up to **{show(total, VOLUME)}** → **{conc}**."
     out.append(O.Markdown(text))
 
+    known = (find_reagent(reagent_no(p)) or {}).get("purity") if reagent_no(p) and kind != "ratio" else None
+    if known and abs(known - (p.purity or 100)) > 1e-9:
+        out.append(O.Alert(f"The inventory gives this reagent's purity as {fmt(known)} %, the calculation uses {fmt(p.purity or 100)} %.", "warning"))
     if kind == "vv":
         out.append(O.Alert("Volumes of liquids do not add up exactly (e.g. ethanol and water shrink when mixed): fill up to the final "
                            "volume rather than adding a calculated volume of water.", "info"))
@@ -446,7 +528,10 @@ def run_dilute(p):
 
 @tool.runner
 def run(p, ctx):
-    return run_dilute(p) if p.mode == "dilute" else run_dissolve(p)
+    out = run_dilute(p) if p.mode == "dilute" else run_dissolve(p)
+    if reagent_no(p):
+        remember(reagent_no(p))
+    return out
 
 
 @tool.label

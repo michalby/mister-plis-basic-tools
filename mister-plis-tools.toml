@@ -2,6 +2,6 @@
 [source]
 name = "basic"
 title = "Basic tools"
-requires_toolkit = ">=1.0,<2"      # mister_plis.toolkit.TOOLKIT_API: these tools use nothing newer than 1.0
+requires_toolkit = ">=1.6,<2"      # mister_plis.toolkit.TOOLKIT_VERSION (1.6: Solution & dilution lists the inventory's reagents, lab_reagents)
 requirements = "requirements.txt"
 locale = { pl = "locale/pl.py" }
